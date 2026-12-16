@@ -1208,9 +1208,10 @@ class MielePhaseSensor(MieleSensor):
         return sorted([PROGRAM_PHASE_TRANSLATION.get(phase, phase) for phase in phases])
 
 
-def _get_program_overrides(device: MieleDevice, version: int | None) -> dict[int, str]:
+def _get_program_overrides(
+    device_type: int, version: int | None, model: str
+) -> dict[int, str]:
     """Select the program IDs that differ by protocol and appliance family."""
-    device_type = device.device_type
     if version in (3, 4):
         programs = DOP2_PROGRAM_IDS.get(device_type)
         return programs.by_id() if programs is not None else {}
@@ -1218,7 +1219,6 @@ def _get_program_overrides(device: MieleDevice, version: int | None) -> dict[int
         return {}
 
     # The second model digit distinguishes older ovens with different controls.
-    model = device.tech_type.replace(" ", "").upper()
     if device_type == MieleAppliance.OVEN and re.match(r"H\d[12]\d{2}", model):
         return Dop1OvenClass1ProgramId.by_id()
     if device_type == MieleAppliance.STEAM_OVEN_COMBI and re.match(
@@ -1247,15 +1247,26 @@ class MieleProgramIdSensor(MieleSensor):
     ) -> None:
         """Initialize the program sensor."""
         super().__init__(coordinator, device_id, description)
-        self._set_programs(self.device.raw["ident"].get("protocolVersion"))
+        self._identity: tuple[int, int | None, str] | None = None
+        self._set_programs(self.device)
 
-    def _set_programs(self, version: int | None) -> None:
+    def _set_programs(self, device: MieleDevice) -> None:
         """Build the state lookup and options from the same program IDs."""
-        self._protocol_version = version
-        self._default_programs = PROGRAM_IDS.get(self.device.device_type)
-        if self.device.device_type == MieleAppliance.DIALOG_OVEN and version in (3, 4):
+        device_type = device.device_type
+        version = device.raw.get("ident", {}).get("protocolVersion")
+        model = (device.tech_type or "").replace(" ", "").upper()
+        if self._identity is not None:
+            last_type, last_version, last_model = self._identity
+            device_type = device_type or last_type
+            version = last_version if version is None else version
+            model = model or last_model
+        if self._identity == (device_type, version, model):
+            return
+        self._identity = (device_type, version, model)
+        self._default_programs = PROGRAM_IDS.get(device_type)
+        if device_type == MieleAppliance.DIALOG_OVEN and version in (3, 4):
             self._default_programs = OvenProgramId
-        self._overrides = _get_program_overrides(self.device, version)
+        self._overrides = _get_program_overrides(device_type, version, model)
         programs = (
             self._default_programs.by_id() if self._default_programs is not None else {}
         )
@@ -1265,11 +1276,9 @@ class MieleProgramIdSensor(MieleSensor):
     @callback
     @override
     def _handle_coordinator_update(self) -> None:
-        """Keep the last known protocol when an update omits it."""
+        """Keep identification fields that are omitted from partial updates."""
         if self.available:
-            version = self.device.raw.get("ident", {}).get("protocolVersion")
-            if version is not None and version != self._protocol_version:
-                self._set_programs(version)
+            self._set_programs(self.device)
         super()._handle_coordinator_update()
 
     @property

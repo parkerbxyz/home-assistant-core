@@ -731,6 +731,43 @@ async def test_program_by_appliance(
 
 
 @pytest.mark.parametrize("load_device_file", ["oven.json"])
+@pytest.mark.parametrize(
+    ("initial_model", "initial_protocol", "model", "protocol"),
+    [
+        pytest.param("", 2, "H 6260 B", 2, id="late-model"),
+        pytest.param("H 6260 B", None, "", 2, id="late-protocol"),
+        pytest.param("", 2, "H 6260 B", None, id="model-only-update"),
+    ],
+)
+async def test_oven_program_partial_identification(
+    hass: HomeAssistant,
+    mock_miele_client: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    initial_model: str,
+    initial_protocol: int | None,
+    model: str,
+    protocol: int | None,
+) -> None:
+    """Combine model and protocol information received in separate updates."""
+    oven = mock_miele_client.get_devices.return_value["DummyOven"]
+    oven["ident"]["deviceIdentLabel"]["techType"] = initial_model
+    oven["ident"]["protocolVersion"] = initial_protocol
+    await setup_integration(hass, mock_config_entry)
+
+    update = await async_load_json_object_fixture(hass, "oven.json", DOMAIN)
+    oven = update["DummyOven"]
+    oven["ident"]["deviceIdentLabel"]["techType"] = model
+    oven["ident"]["protocolVersion"] = protocol
+    oven["state"]["ProgramID"]["value_raw"] = 7
+    await get_data_callback(mock_miele_client)(update)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.oven_program")
+    assert state.state == "conventional_heat"
+    assert "rapid_heat_up" in state.attributes[SensorEntityCapabilityAttribute.OPTIONS]
+
+
+@pytest.mark.parametrize("load_device_file", ["oven.json"])
 async def test_legacy_oven_program_options(
     hass: HomeAssistant,
     mock_miele_client: MagicMock,
